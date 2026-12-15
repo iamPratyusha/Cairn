@@ -1,22 +1,18 @@
-import { ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
-import { PutItemCommand } from "@aws-sdk/client-dynamodb";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { marshall } from "@aws-sdk/util-dynamodb";
 import mammoth from "mammoth";
-import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { extractText } from "unpdf";
-import { bedrockClient, dynamoClient, s3Client } from "@/lib/aws";
-import { aiClient } from "@/lib/ai";
+import { generateOpenRouterAnalysis, isOpenRouterConfigured } from "@/lib/ai";
 
 export const runtime = "nodejs";
+// OpenRouter failover can take up to ~40s across models; don't let Vercel cut it off at the 10s default.
+export const maxDuration = 60;
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_CONTRACT_CHARS = 120_000;
 const MAX_REQUEST_CHARS = 8_000;
 
-const BEDROCK_MODEL_ID = process.env.BEDROCK_MODEL_ID || "moonshotai.kimi-k2.5";
-const GEMINI_MODEL_ID = process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
+// Empty = let lib/ai.ts use its fastest-first free model list.
+const OPENROUTER_MODEL_ID = process.env.OPENROUTER_MODEL_ID || "";
 
 type AnalysisResult = {
   isScopeCreep: boolean;
@@ -40,23 +36,18 @@ function parseTone(value: unknown): ReplyTone {
   return "formal";
 }
 
-function parseUserId(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!/^[A-Za-z0-9-]{8,64}$/.test(trimmed)) return null;
-  return trimmed;
-}
-
 function normalizeResult(value: unknown): AnalysisResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("AI provider returned an invalid result.");
   }
 
   const candidate = value as Record<string, unknown>;
-  const risk = candidate.riskLevel;
+  const rawRisk = typeof candidate.riskLevel === "string" ? candidate.riskLevel.trim().toUpperCase() : "";
   const isScopeCreep = candidate.isScopeCreep;
   if (typeof isScopeCreep !== "boolean") throw new Error("AI provider returned an invalid scope assessment.");
-  if (risk !== "LOW" && risk !== "MEDIUM" && risk !== "HIGH") throw new Error("AI provider returned an invalid risk level.");
+  if (rawRisk !== "LOW" && rawRisk !== "MEDIUM" && rawRisk !== "HIGH") {
+    throw new Error("AI provider returned an invalid risk level.");
+  }
 
   let violatedClause = typeof candidate.violatedClause === "string" ? candidate.violatedClause.trim() : "";
   if (isScopeCreep && !violatedClause) throw new Error("AI provider returned an invalid clause.");
@@ -66,14 +57,15 @@ function normalizeResult(value: unknown): AnalysisResult {
     throw new Error("AI provider returned an invalid response draft.");
   }
 
-  const hours = candidate.estimatedExtraHours;
-  if (typeof hours !== "number" || !Number.isFinite(hours) || hours < 0) {
+  const rawHours = candidate.estimatedExtraHours;
+  const hours = typeof rawHours === "number" ? rawHours : typeof rawHours === "string" ? Number(rawHours) : NaN;
+  if (!Number.isFinite(hours) || hours < 0) {
     throw new Error("AI provider returned an invalid estimate.");
   }
 
   return {
     isScopeCreep,
-    riskLevel: risk,
+    riskLevel: rawRisk,
     violatedClause,
     analysis: candidate.analysis.trim(),
     estimatedExtraHours: Math.round(hours * 10) / 10,
@@ -106,15 +98,11 @@ export async function POST(request: NextRequest) {
     const rawContractText = typeof rawContractValue === "string" ? rawContractValue.trim() : "";
     const clientRequest = typeof clientRequestValue === "string" ? clientRequestValue.trim() : "";
     const tone = parseTone(formData.get("tone"));
-    const userId = parseUserId(formData.get("userId"));
 
     if (!clientRequest) return jsonError("Client request is required.", 400);
     if (clientRequest.length > MAX_REQUEST_CHARS) return jsonError("Client request is too long.", 400);
 
     let extractedContractText = rawContractText;
-    let uploadedKey: string | undefined;
-    let uploadedBuffer: Buffer | undefined;
-    let uploadedContentType = "application/pdf";
 
     if (file instanceof File && file.size > 0) {
       if (file.size > MAX_FILE_SIZE) return jsonError("That file is too big — try under 10 MB.", 400);
@@ -128,11 +116,6 @@ export async function POST(request: NextRequest) {
       }
 
       const buffer = Buffer.from(await file.arrayBuffer());
-      uploadedBuffer = buffer;
-      uploadedContentType = isDocx
-        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        : "application/pdf";
-      uploadedKey = `contracts/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
 
       let extractedFileText = "";
       try {
@@ -163,21 +146,7 @@ export async function POST(request: NextRequest) {
       return jsonError("Contract text is too long.", 400);
     }
 
-    // Optional S3 archive if configured (gracefully skipped in 100% free mode)
-    if (s3Client && uploadedKey && uploadedBuffer) {
-      try {
-        await s3Client.send(new PutObjectCommand({
-          Bucket: process.env.S3_BUCKET_NAME || "nova-contracts-assets",
-          Key: uploadedKey,
-          Body: uploadedBuffer,
-          ContentType: uploadedContentType,
-        }));
-      } catch (s3Err) {
-        console.warn("S3 archive skipped or failed:", s3Err);
-      }
-    }
-
-    const systemPrompt = `You are nova.ai, a contract compliance analyst. Compare a Statement of Work against an incoming client request. Return only valid JSON, with no markdown, no thinking trace, using exactly this schema: {"isScopeCreep": boolean, "riskLevel": "LOW" | "MEDIUM" | "HIGH", "violatedClause": string, "analysis": string, "estimatedExtraHours": number, "suggestedEmailResponse": string}.
+    const systemPrompt = `You are Nova AI, a contract compliance analyst. Compare a Statement of Work against an incoming client request. Return only valid JSON, with no markdown, no thinking trace, using exactly this schema: {"isScopeCreep": boolean, "riskLevel": "LOW" | "MEDIUM" | "HIGH", "violatedClause": string, "analysis": string, "estimatedExtraHours": number, "suggestedEmailResponse": string}.
 
   Use plain language that a freelancer can understand quickly. Be specific and concise:
   - violatedClause: quote or closely paraphrase only the relevant agreement language, in 1-3 sentences.
@@ -188,72 +157,41 @@ export async function POST(request: NextRequest) {
   Be conservative: missing detail is not proof of scope creep. Cite the relevant SOW language in violatedClause when scope has changed. ${TONE_INSTRUCTIONS[tone]}`;
     const userMessage = `STATEMENT OF WORK:\n${extractedContractText}\n\nINCOMING CLIENT REQUEST:\n${clientRequest}`;
 
-    let responseText = "";
-
-    // 1. Try Gemini (100% Free tier)
-    if (aiClient) {
-      const response = await aiClient.models.generateContent({
-        model: GEMINI_MODEL_ID,
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: `${systemPrompt}\n\n${userMessage}` }],
-          },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.2,
-        },
-      });
-      responseText = response.text || "";
-    } else if (bedrockClient) {
-      // 2. Fall back to AWS Bedrock if configured
-      const response = await bedrockClient.send(new ConverseCommand({
-        modelId: BEDROCK_MODEL_ID,
-        system: [{ text: systemPrompt }],
-        messages: [{ role: "user", content: [{ text: userMessage }] }],
-        inferenceConfig: { temperature: 1.0, maxTokens: 4000 },
-      }));
-      responseText = response.output?.message?.content?.find((item) => item.text)?.text || "";
-    } else {
-      return jsonError("No AI provider configured. Please set GEMINI_API_KEY in your environment for free AI analysis.", 500);
+    if (!isOpenRouterConfigured()) {
+      return jsonError("No AI provider configured. Set OPENROUTER_API_KEY in your environment (Vercel: Project Settings > Environment Variables).", 500);
     }
 
-    if (!responseText) throw new Error("AI provider returned an empty response.");
-    const result = normalizeResult(parseJsonResponse(responseText));
-
-    // Optional DynamoDB logging if configured (client keeps full history locally in localStorage for free)
-    if (dynamoClient) {
-      try {
-        const logId = `LOG-${Date.now()}-${randomUUID()}`;
-        const expiresAt = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
-        await dynamoClient.send(new PutItemCommand({
-          TableName: process.env.DYNAMODB_TABLE_NAME || "ScopeLogs",
-          Item: marshall({
-            LogId: logId,
-            Timestamp: new Date().toISOString(),
-            UserId: userId || "anonymous",
-            Tone: tone,
-            IsScopeCreep: result.isScopeCreep,
-            RiskLevel: result.riskLevel,
-            ClientRequest: clientRequest.slice(0, 500),
-            EstimatedHours: result.estimatedExtraHours,
-            ContractKey: uploadedKey || "pasted-text",
-            ExpiresAt: expiresAt,
-          }),
-        }));
-      } catch (ddbErr) {
-        console.warn("DynamoDB logging skipped or failed:", ddbErr);
-      }
-    }
+    // OpenRouter: fastest free model first; each answer is validated before it is accepted.
+    const text = await generateOpenRouterAnalysis({
+      model: OPENROUTER_MODEL_ID,
+      systemPrompt,
+      userMessage,
+      validate: (t) => {
+        normalizeResult(parseJsonResponse(t));
+      },
+    });
+    const result = normalizeResult(parseJsonResponse(text));
 
     return NextResponse.json(result);
   } catch (error) {
     console.error("Analysis error", error);
     const message = error instanceof Error ? error.message : "Unknown server error";
-    const friendly = /bedrock|gemini|malformed|invalid|empty response/i.test(message)
-      ? "Hmm, that answer didn't come out right. Try again with a smaller file or compress your PDF."
-      : message;
-    return NextResponse.json({ error: `Failed to process scope evaluation: ${friendly}` }, { status: 500 });
+    // Only parse problems get the generic retry text; real causes (bad key, all models busy) stay visible.
+    if (/^AI (provider returned|returned malformed)/i.test(message)) {
+      return NextResponse.json(
+        { error: "The AI response could not be parsed cleanly. Please retry." },
+        { status: 502 },
+      );
+    }
+    if (/OpenRouter rejected the API key/i.test(message)) {
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+    if (/^OpenRouter error:/i.test(message)) {
+      return NextResponse.json(
+        { error: "The free AI models are busy right now. Please retry in a few seconds." },
+        { status: 503 },
+      );
+    }
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

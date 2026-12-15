@@ -1,7 +1,5 @@
 import { cn } from "@/lib/utils";
 
-// nova.ai logomark — six rounded petals around an empty hub,
-// recreated as vector art so it stays crisp in both themes.
 function Petal({ angle, length }: { angle: number; length: number }) {
   return (
     <rect
@@ -31,12 +29,13 @@ export function NovaMark({ size = 28, className }: { size?: number; className?: 
       <Petal angle={90} length={20} />
       <Petal angle={150} length={30} />
       <Petal angle={210} length={20} />
+      <circle cx={50} cy={50} r={8} fill="#DC2626" />
     </svg>
   );
 }
 
 export function NovaLogo({
-  markSize = 36,
+  markSize = 26,
   className,
   textClassName,
 }: {
@@ -45,12 +44,15 @@ export function NovaLogo({
   textClassName?: string;
 }) {
   return (
-    <span className={cn("inline-flex items-center gap-2", className)}>
-      <NovaMark size={markSize} />
+    <span className={cn("inline-flex items-center gap-2 text-foreground", className)}>
+      <NovaMark size={markSize} className="text-[var(--brand)]" />
       <span
-        className={cn("font-nova text-2xl font-semibold leading-none tracking-tight", textClassName)}
+        className={cn(
+          "font-display text-xl font-bold leading-none tracking-tight text-[var(--brand)]",
+          textClassName,
+        )}
       >
-        nova.ai
+        Nova AI
       </span>
     </span>
   );

@@ -6,7 +6,7 @@ nova AI helps freelancers, agencies, and studios spot scope creep before it turn
 
 Use the following description when an AI assistant needs context about this repository:
 
-> nova AI is a Next.js 15 + TypeScript web application that evaluates whether a new client request is inside or outside an existing Statement of Work. The user uploads a PDF or DOCX agreement or pastes the contract text, enters the new ask, and the API extracts the document text, stores the uploaded file in Amazon S3, invokes Amazon Bedrock in `us-east-1` using `moonshotai.kimi-k2.5`, validates the structured JSON response, records a compact audit log in Amazon DynamoDB, and returns the assessment to the browser. The result includes a scope-creep boolean, LOW/MEDIUM/HIGH risk level, cited clause, plain-language analysis, estimated extra hours, and a suggested email response. The app runs on Node.js and is designed for deployment to Amazon EC2 behind a load balancer with an attached AWS IAM role.
+> nova AI is a Next.js 15 + TypeScript web application that evaluates whether a new client request is inside or outside an existing Statement of Work. The user uploads a PDF or DOCX agreement or pastes the contract text, enters the new ask, and the API extracts the document text, sends it to OpenRouter (fastest free model first, with automatic failover), validates the structured JSON response, and returns the assessment to the browser. Nothing is stored on the server; history stays in the browser. The result includes a scope-creep boolean, LOW/MEDIUM/HIGH risk level, cited clause, plain-language analysis, estimated extra hours, and a suggested email response. The app runs on Node.js and is designed for deployment to Vercel.
 
 ## Product workflow
 
@@ -20,10 +20,9 @@ Use the following description when an AI assistant needs context about this repo
 The analyzer also includes a sample case so the workflow can be tested without a real contract.
 
 ## Services 
-Amazon Bedrock 
-Amazon S3
-Amazon DynamoDB
-Nodejs 
+OpenRouter (free models)
+Vercel (hosting)
+Node.js
 git
 
 ## Architecture
@@ -33,10 +32,8 @@ flowchart LR
     Browser[User browser] --> Pages[Next.js app<br/>/ and /dashboard]
     Pages --> API[POST /api/analyze<br/>Node.js runtime]
     API --> Extract[unpdf + mammoth<br/>extract text]
-    API --> S3[Amazon S3<br/>contract artifacts]
-    API --> Bedrock[Amazon Bedrock<br/>moonshotai.kimi-k2.5]
-    API --> DynamoDB[Amazon DynamoDB<br/>ScopeLogs audit records]
-    Bedrock --> Validate[Parse and validate JSON]
+    API --> OR[OpenRouter<br/>fastest free model + failover]
+    OR --> Validate[Parse and validate JSON]
     Validate --> API
     API --> Browser
 ```
@@ -46,10 +43,9 @@ flowchart LR
 - `app/page.tsx`: landing page and onboarding flow.
 - `app/dashboard/page.tsx`: dashboard shell and navigation.
 - `app/dashboard/analyzer.tsx`: client-side form state, file selection, API submission, result rendering, clipboard copy, download, and user-facing validation.
-- `app/api/analyze/route.ts`: server-side analysis workflow. It validates inputs, extracts text from PDF/DOCX files, uploads documents to S3, invokes Bedrock, normalizes the model output, writes a DynamoDB log, and returns JSON.
-- `lib/aws.ts`: configures AWS SDK v3 clients with region-specific settings and retry behavior.
+- `app/api/analyze/route.ts`: server-side analysis workflow. It validates inputs, extracts text from PDF/DOCX files, calls OpenRouter, validates and normalizes the model output, and returns JSON.
+- `lib/ai.ts`: OpenRouter client with fastest-first free-model routing, failover, and a total time budget.
 - `app/globals.css`: visual design tokens, layout utilities, and shared styling.
-- `USER_DATA.sh`: deployment starter for running the app on Amazon Linux EC2 with PM2.
 
 ### Request and response contract
 
@@ -72,25 +68,21 @@ The response is JSON with this shape:
 }
 ```
 
-The server rejects missing or oversized inputs, unsupported files, unreadable files without fallback text, malformed model output, invalid risk values, and invalid effort estimates. The Bedrock prompt is intentionally conservative: missing detail alone is not treated as proof of scope creep.
+The server rejects missing or oversized inputs, unsupported files, unreadable files without fallback text, malformed model output, invalid risk values, and invalid effort estimates. The prompt is intentionally conservative: missing detail alone is not treated as proof of scope creep.
 
-## AWS architecture and data flow
+## Architecture and data flow
 
-- The Next.js app runs as a Node.js process on EC2, commonly on port 3000.
-- Amazon Bedrock is called in `us-east-1` using the `moonshotai.kimi-k2.5` model through the Converse API.
-- Amazon S3 is used in `ap-south-1` to retain uploaded contract artifacts under the `contracts/` prefix.
-- Amazon DynamoDB is used in `ap-south-1` for compact analysis logs in the `ScopeLogs` table. Logs include a generated ID, timestamp, scope decision, risk, truncated request, effort estimate, and the storage key or `pasted-text` marker.
-- AWS credentials come from the local AWS profile during development or from an attached EC2 IAM role at runtime. No credentials are placed in browser code.
+- The Next.js app runs on Vercel as a serverless Node.js function (`runtime = "nodejs"`, `maxDuration = 60`).
+- The route extracts text from the PDF/DOCX, then calls OpenRouter's Chat Completions API. Free models are tried fastest first and the next one is used on a rate limit, outage, empty or malformed answer.
+- Contracts are processed in memory and are not stored. Analysis history lives in the user's browser (`localStorage`).
+- The API key stays on the server (environment variable). No credentials are placed in browser code.
 
 ## Local setup
 
-Prerequisites: Node.js 20+ (recommended: 22 LTS), an AWS account with Bedrock model access, an S3 bucket, and a DynamoDB table.
+Prerequisites: Node.js 20+ (recommended: 22 LTS) and a free OpenRouter API key from https://openrouter.ai/keys.
 
-1. Copy `.env.example` to `.env.local`.
-2. Set the AWS regions, S3 bucket, and DynamoDB table name.
-3. Configure AWS credentials through a local profile or environment-supported AWS credential chain.
-4. Ensure the identity has Bedrock model invocation, S3 `PutObject`, and DynamoDB `PutItem` permissions.
-5. Install dependencies and start the development server:
+1. Copy `.env.example` to `.env.local` and set `OPENROUTER_API_KEY`.
+2. Install dependencies and start the development server:
 
 ```bash
 npm install
@@ -102,24 +94,23 @@ Open `http://localhost:3000`. Useful additional commands are `npm run build`, `n
 Environment variables:
 
 ```text
-AWS_REGION=ap-south-1
-AWS_BEDROCK_REGION=us-east-1
-S3_BUCKET_NAME=nova-contracts-assets
-DYNAMODB_TABLE_NAME=ScopeLogs
-BEDROCK_MODEL_ID=moonshotai.kimi-k2.5
+OPENROUTER_API_KEY=your_key            # required
+OPENROUTER_MODEL_ID=nvidia/nemotron-3.5-super-vl:free   # optional preferred model
+NEXT_PUBLIC_APP_URL=https://your-app.vercel.app          # optional
 ```
 
-The app includes fallbacks for default region and resource names, but explicit environment values are recommended for production-like deployments.
+## Deploy to Vercel
 
-## Production deployment
+1. Push the repository to GitHub.
+2. In Vercel, choose **Add New > Project** and import the repository (the Next.js preset is detected automatically).
+3. Under **Environment Variables**, add `OPENROUTER_API_KEY` (and optionally `OPENROUTER_MODEL_ID`, `NEXT_PUBLIC_APP_URL`).
+4. Deploy. Add authentication and rate limiting before exposing the app to real client documents.
 
-`USER_DATA.sh` is a starting point for an Amazon Linux EC2 deployment. It installs Node.js, Git, and PM2; clones the repository; sets environment values; builds the Next.js app; and starts it with PM2. Review the repository URL, IAM role, security group, AWS resources, and environment values before use.
-
-Keep port 3000 private behind a reverse proxy or load balancer. Add authentication, HTTPS, S3 lifecycle rules, log retention, and stronger operational monitoring before exposing the application to real client documents.
+Or with the CLI: `npx vercel` then `npx vercel --prod`.
 
 ## Current boundaries
 
-- The application performs analysis on demand; it does not provide a history or admin dashboard for all DynamoDB logs.
+- The application performs analysis on demand and stores nothing on the server; history is per-browser only.
 - It supports PDF and DOCX uploads plus pasted text; it is not a full OCR pipeline for scanned images.
 - The model output is advisory and should be reviewed by a human before sending a client response or approving a change order.
-- The current IAM surface is intentionally narrow: Bedrock invocation, S3 object writes, and DynamoDB item writes.
+- Free OpenRouter models have rate limits and change over time; the app fails over automatically but can still return a \"models are busy\" error.

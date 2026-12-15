@@ -1,11 +1,24 @@
 "use client";
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Check, Clipboard, FileDown, FileText, LoaderCircle, Lock, Send, ShieldAlert, ShieldCheck, Timer } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Clipboard,
+  FileDown,
+  LoaderCircle,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { FileUploadCard, type UploadedFile } from "@/components/ui/file-upload-card";
-import { getOrCreateUserId } from "@/lib/user-id";
-import { downloadAnalysisPdf } from "@/lib/pdf-export";
+import { Progress } from "@/components/ui/progress";
 import { saveHistoryRecord } from "@/lib/history-store";
+import { downloadAnalysisPdf } from "@/lib/pdf-export";
+import { getOrCreateUserId } from "@/lib/user-id";
+import { cn } from "@/lib/utils";
 
 type AnalysisResult = {
   isScopeCreep: boolean;
@@ -18,32 +31,98 @@ type AnalysisResult = {
 
 type ReplyTone = "firm" | "friendly" | "formal";
 
-const tones: { value: ReplyTone; label: string; hint: string }[] = [
-  { value: "firm", label: "Firm", hint: "Direct about boundaries and costs" },
-  { value: "friendly", label: "Friendly", hint: "Warm and collaborative" },
-  { value: "formal", label: "Formal", hint: "Businesslike, cites the agreement" },
+const TONES: { value: ReplyTone; label: string; hint: string }[] = [
+  { value: "firm", label: "Firm", hint: "Direct about boundaries and additional costs." },
+  { value: "friendly", label: "Friendly", hint: "Warm and collaborative while staying clear." },
+  { value: "formal", label: "Formal", hint: "Businesslike and cites the agreed terms." },
 ];
 
-// Staged progress shown while the model thinks (5–15s). Beats a bare spinner.
-const stages = [
+const STAGES = [
   "Reading your agreement…",
   "Comparing against the request…",
   "Checking for scope changes…",
   "Drafting your response…",
 ];
 
-const examples = {
-  contract: "The project includes a responsive marketing website with up to five pages. Copywriting, ongoing content updates, and new integrations are excluded from this engagement.",
-  request: "Could you also add a customer portal with login, billing history, and a dashboard for the sales team? We would love to have this in the first release.",
+const EXAMPLES = {
+  contract:
+    "The project includes a responsive marketing website with up to five pages. Copywriting, ongoing content updates, and new integrations are excluded from this engagement.",
+  request:
+    "Could you also add a customer portal with login, billing history, and a dashboard for the sales team? We would love to have this in the first release.",
 };
+
+const CONTRACT_ACCEPT =
+  "application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx";
+
+const RISK_STYLES: Record<
+  AnalysisResult["riskLevel"],
+  {
+    label: string;
+    progress: number;
+    tone: "success" | "warning" | "destructive";
+    textClass: string;
+    badgeClass: string;
+    dotClass: string;
+  }
+> = {
+  LOW: {
+    label: "Low",
+    progress: 33,
+    tone: "success",
+    textClass: "text-[var(--success)]",
+    badgeClass:
+      "border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success)]",
+    dotClass: "bg-[var(--success)]",
+  },
+  MEDIUM: {
+    label: "Medium",
+    progress: 66,
+    tone: "warning",
+    textClass: "text-[var(--warning)]",
+    badgeClass:
+      "border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning)]",
+    dotClass: "bg-[var(--warning)]",
+  },
+  HIGH: {
+    label: "High",
+    progress: 100,
+    tone: "destructive",
+    textClass: "text-destructive",
+    badgeClass:
+      "border-[var(--destructive-border)] bg-[var(--destructive-soft)] text-destructive",
+    dotClass: "bg-destructive",
+  },
+};
+
+const FOCUS_RING_CLASS =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
 function CompressLinks() {
   return (
-    <span className="inline-flex items-center gap-1">
-      <FileDown size={13} className="shrink-0" />
-      <a href="https://www.ilovepdf.com/compress_pdf" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2">iLovePDF</a>
-      <span aria-hidden="true"> · </span>
-      <a href="https://www.ihatepdf.cv/compress-pdf" target="_blank" rel="noreferrer noopener" className="underline underline-offset-2">IHatePDF</a>
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <a
+        href="https://www.ilovepdf.com/compress_pdf"
+        target="_blank"
+        rel="noreferrer noopener"
+        className={cn(
+          "rounded-sm font-medium text-foreground underline underline-offset-2 transition-colors duration-150 hover:text-[var(--brand)]",
+          FOCUS_RING_CLASS,
+        )}
+      >
+        iLovePDF
+      </a>
+      <span>or</span>
+      <a
+        href="https://www.ihatepdf.cv/compress-pdf"
+        target="_blank"
+        rel="noreferrer noopener"
+        className={cn(
+          "rounded-sm font-medium text-foreground underline underline-offset-2 transition-colors duration-150 hover:text-[var(--brand)]",
+          FOCUS_RING_CLASS,
+        )}
+      >
+        IHatePDF
+      </a>
     </span>
   );
 }
@@ -56,144 +135,208 @@ export default function Analyzer() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<ReactNode>("");
+  const [canRetry, setCanRetry] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [showCue, setShowCue] = useState(false);
   const [tone, setTone] = useState<ReplyTone>("formal");
   const [stageIndex, setStageIndex] = useState(0);
   const [pdfBusy, setPdfBusy] = useState(false);
-  const resultRef = useRef<HTMLElement | null>(null);
+  const [submitted, setSubmitted] = useState(false);
+  const [liveStatus, setLiveStatus] = useState("");
 
-  // Cycle staged messages while waiting on the model.
+  const resultRef = useRef<HTMLElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const scrollTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!loading) {
       setStageIndex(0);
       return;
     }
     const timer = window.setInterval(() => {
-      setStageIndex((index) => (index + 1) % stages.length);
+      setStageIndex((index) => (index + 1) % STAGES.length);
     }, 2600);
     return () => window.clearInterval(timer);
   }, [loading]);
 
-  // File progress beats while the analysis request is in flight (no real
-  // streaming upload exists, so the bar eases up and caps at 90 until done).
   useEffect(() => {
-    if (!loading) return;
-    setUploads((current) =>
-      current.map((uploaded) =>
-        uploaded.status === "pending" || uploaded.status === "uploading"
-          ? { ...uploaded, status: "uploading", progress: Math.max(uploaded.progress, 10) }
-          : uploaded,
-      ),
-    );
-    const timer = window.setInterval(() => {
-      setUploads((current) =>
-        current.map((uploaded) =>
-          uploaded.status === "uploading"
-            ? { ...uploaded, progress: Math.min(uploaded.progress + 6 + Math.random() * 8, 90) }
-            : uploaded,
-        ),
-      );
-    }, 600);
-    return () => window.clearInterval(timer);
-  }, [loading]);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
 
-  const scrollToResult = () => {
-    setShowCue(false);
-    resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-  const [submitted, setSubmitted] = useState(false);
+  const hasBaseline = Boolean(file || contractText.trim());
+  const hasRequest = Boolean(clientRequest.trim());
+  const showBaselineError = submitted && !hasBaseline;
+  const showRequestError = submitted && !hasRequest;
 
-  const CONTRACT_ACCEPT =
-    "application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx";
+  const selectedToneIndex = useMemo(
+    () => Math.max(0, TONES.findIndex((option) => option.value === tone)),
+    [tone],
+  );
+  const selectedTone = TONES[selectedToneIndex] ?? TONES[2];
+
+  const toneClipInset = useMemo(() => {
+    const leftPct = (selectedToneIndex * 100) / TONES.length;
+    const rightPct = 100 - ((selectedToneIndex + 1) * 100) / TONES.length;
+    return `inset(0 ${rightPct.toFixed(4)}% 0 ${leftPct.toFixed(4)}% round 6px)`;
+  }, [selectedToneIndex]);
 
   const handleFilesChange = (selected: File[]) => {
     setSubmitted(false);
     setResult(null);
     setCopied(false);
+    setCanRetry(false);
     const selectedFile = selected[0];
     if (!selectedFile) return;
+
     const lowerName = selectedFile.name.toLowerCase();
     const isPdf = selectedFile.type === "application/pdf" || lowerName.endsWith(".pdf");
     const isDocx =
-      selectedFile.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      selectedFile.type ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
       lowerName.endsWith(".docx");
+
     if (!isPdf && !isDocx) {
-      setUploads([]);
+      setUploads([
+        { id: `contract-${Date.now()}`, file: selectedFile, progress: 0, status: "error" },
+      ]);
       setError("Only PDF or DOCX contracts are supported.");
       return;
     }
+
     if (selectedFile.size > 10 * 1024 * 1024) {
-      setUploads([]);
-      setError(<span>That file is too big — try under 10 MB. Shrink it free: <CompressLinks /></span>);
+      setUploads([
+        { id: `contract-${Date.now()}`, file: selectedFile, progress: 0, status: "error" },
+      ]);
+      setError(
+        <span>
+          That file is over 10 MB. Shrink it with <CompressLinks />.
+        </span>,
+      );
       return;
     }
+
     setError("");
-    setUploads([
-      { id: `contract-${Date.now()}`, file: selectedFile, progress: 0, status: "pending" },
-    ]);
+    setUploads([{ id: `contract-${Date.now()}`, file: selectedFile, progress: 0, status: "pending" }]);
+    setLiveStatus(`Attached ${selectedFile.name}.`);
   };
 
   const handleFileRemove = (id: string) => {
     setUploads((current) => current.filter((uploaded) => uploaded.id !== id));
+    setError("");
+    setCanRetry(false);
+    setLiveStatus("Removed uploaded agreement file.");
   };
 
   const loadExample = () => {
-    setContractText(examples.contract);
-    setClientRequest(examples.request);
+    setContractText(EXAMPLES.contract);
+    setClientRequest(EXAMPLES.request);
     setUploads([]);
     setError("");
+    setCanRetry(false);
     setResult(null);
     setCopied(false);
     setSubmitted(false);
+    setLiveStatus("Loaded sample agreement and client request.");
   };
 
   const handleContractText = (value: string) => {
     setContractText(value);
     setResult(null);
     setCopied(false);
+    setCanRetry(false);
+    if (error && (file || value.trim()) && clientRequest.trim()) {
+      setError("");
+    }
   };
 
   const handleClientRequest = (value: string) => {
     setClientRequest(value);
     setResult(null);
     setCopied(false);
+    setCanRetry(false);
+    if (error && hasBaseline && value.trim()) {
+      setError("");
+    }
   };
 
   const handleAnalyze = async () => {
     setSubmitted(true);
-    if (!clientRequest.trim() || (!file && !contractText.trim())) {
-      setError("Add your agreement and the new request first.");
+    const activeUpload = uploads[0];
+    const usableFile = activeUpload && activeUpload.status !== "error" ? activeUpload.file : null;
+
+    if (!clientRequest.trim() || (!usableFile && !contractText.trim())) {
+      setCanRetry(false);
+      if (!usableFile && !contractText.trim() && !clientRequest.trim()) {
+        setError("Add your agreement and the client request first.");
+      } else if (!usableFile && !contractText.trim()) {
+        setError("Upload a valid PDF or DOCX, or paste your agreement text.");
+      } else {
+        setError("Paste the client's new request first.");
+      }
       return;
     }
 
     setError("");
+    setCanRetry(false);
     setLoading(true);
     setResult(null);
-    setShowCue(false);
+    setCopied(false);
+    setLiveStatus("Checking the request against your agreement.");
+
+    setUploads((current) =>
+      current.map((uploaded) => ({ ...uploaded, status: "uploading", progress: 0 })),
+    );
 
     const formData = new FormData();
-    if (file) formData.append("contractFile", file);
-    formData.append("contractText", contractText);
+    if (usableFile) {
+      formData.append("contractFile", usableFile);
+    }
+    formData.append("contractText", usableFile ? "" : contractText);
     formData.append("clientRequest", clientRequest);
     formData.append("tone", tone);
     formData.append("userId", getOrCreateUserId());
 
     try {
       const response = await fetch("/api/analyze", { method: "POST", body: formData });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Analysis failed.");
+      const rawText = await response.text();
+      let data: { error?: string } & Partial<AnalysisResult> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as { error?: string } & Partial<AnalysisResult>;
+        } catch {
+          const err = new Error(
+            response.ok
+              ? "The analysis service returned an invalid response. Please try again."
+              : `Analysis service error (HTTP ${response.status}). Please try again.`,
+          ) as Error & { status?: number };
+          err.status = response.status;
+          throw err;
+        }
+      }
+      if (!response.ok) {
+        const err = new Error(
+          data.error || `Analysis failed (HTTP ${response.status}).`,
+        ) as Error & { status?: number };
+        err.status = response.status;
+        throw err;
+      }
       const analysis = data as AnalysisResult;
       setResult(analysis);
       setUploads((current) =>
         current.map((uploaded) => ({ ...uploaded, progress: 100, status: "completed" })),
       );
-      // Full history lives in the browser (free, private). DDB keeps only
-      // the compact audit log written server-side.
+
       saveHistoryRecord({
-        id: typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `h-${Date.now()}`,
+        id:
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `h-${Date.now()}`,
         timestamp: new Date().toISOString(),
         tone,
         clientRequest,
@@ -204,15 +347,42 @@ export default function Analyzer() {
         estimatedExtraHours: analysis.estimatedExtraHours,
         suggestedEmailResponse: analysis.suggestedEmailResponse,
       });
-      // Nudge the eye downward: auto-scroll + floating cue to the answer.
-      setShowCue(true);
-      window.setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
-      window.setTimeout(() => setShowCue(false), 9000);
-    } catch (requestError) {
-      setUploads((current) =>
-        current.map((uploaded) => ({ ...uploaded, status: "error" })),
+      window.dispatchEvent(new Event("nova-history-change"));
+
+      setLiveStatus(
+        `Scope check complete. ${
+          analysis.isScopeCreep ? "Out of scope" : "Within scope"
+        }, ${analysis.riskLevel.toLowerCase()} risk.`,
       );
-      setError(requestError instanceof Error ? requestError.message : "Could not connect to the analysis service.");
+
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = window.setTimeout(() => {
+        resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        resultRef.current?.focus({ preventScroll: true });
+        scrollTimerRef.current = null;
+      }, 120);
+    } catch (requestError) {
+      const status =
+        requestError instanceof Error && "status" in requestError
+          ? (requestError as { status?: number }).status
+          : undefined;
+      const isFileError = Boolean(usableFile && status && (status === 400 || status === 413 || status === 415 || status === 422));
+      setUploads((current) =>
+        current.map((uploaded) => ({
+          ...uploaded,
+          status: isFileError ? "error" : "pending",
+          progress: 0,
+        })),
+      );
+      setCanRetry(!isFileError);
+      const message =
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not connect to the analysis service.";
+      setError(message);
+      setLiveStatus(`Analysis failed: ${message}`);
     } finally {
       setLoading(false);
     }
@@ -220,9 +390,25 @@ export default function Analyzer() {
 
   const copyResponse = async () => {
     if (!result) return;
-    await navigator.clipboard.writeText(result.suggestedEmailResponse);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(result.suggestedEmailResponse);
+      setCopied(true);
+      setLiveStatus("Reply copied to clipboard.");
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      setCopied(false);
+      setError("Could not copy automatically. Select and copy the draft reply below.");
+      setLiveStatus("Copy failed. Please copy the draft reply manually.");
+    }
   };
 
   const downloadPdf = async () => {
@@ -230,8 +416,10 @@ export default function Analyzer() {
     setPdfBusy(true);
     try {
       await downloadAnalysisPdf(result, clientRequest);
+      setLiveStatus("PDF summary downloaded.");
     } catch {
       setError("Could not build the PDF. Try again.");
+      setLiveStatus("Could not build the PDF.");
     } finally {
       setPdfBusy(false);
     }
@@ -240,240 +428,443 @@ export default function Analyzer() {
   const resultSummary = useMemo(() => {
     if (!result) return null;
     return {
-      scopeStatus: result.isScopeCreep ? "Extra work: Yes" : "Extra work: No",
-      riskLabel: result.riskLevel,
-      riskWidth: result.riskLevel === "HIGH" ? "100%" : result.riskLevel === "MEDIUM" ? "66%" : "33%",
+      scopeStatus: result.isScopeCreep ? "Out of scope" : "Within scope",
+      riskStyle: RISK_STYLES[result.riskLevel],
     };
   }, [result]);
 
-  const hasBaseline = Boolean(file || contractText.trim());
-  const hasRequest = Boolean(clientRequest.trim());
-  const canAnalyze = hasBaseline && hasRequest && !loading;
+  const agreementDescribedBy = [
+    "agreement-status",
+    showBaselineError ? "agreement-error" : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const requestDescribedBy = [
+    "request-status",
+    showRequestError ? "request-error" : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <>
       <div className="sr-only" role="status" aria-live="polite">
-        {loading ? "Checking the request against your agreement." : result ? "Your scope answer is ready." : ""}
+        {liveStatus}
       </div>
-      <header className="animate-rise flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
-        <div className="max-w-2xl">
-          <div className="mb-4 flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.18em] text-[var(--coral)]">
-            <span className="h-2 w-2 rounded-full bg-[var(--coral)]" /> Scope review / 01
-          </div>
-          <h1 className="font-display text-5xl font-bold leading-[0.96] tracking-tight md:text-7xl">
-            Is this<br />
-            <span className="text-[var(--teal)]">extra work?</span>
-          </h1>
-          <p className="mt-5 max-w-lg text-base leading-7 text-[var(--muted)]">
-            Paste your agreement + the new ask. We tell you if it&apos;s extra work, and help you reply.
-          </p>
-        </div>
-        <div className="sg-card flex items-center gap-2 self-start rounded-full border border-[var(--line)] bg-white/50 px-4 py-2 text-xs font-semibold tracking-wide text-[var(--muted)] md:self-end">
-          <span className="h-2 w-2 rounded-full bg-[var(--teal)]" /> AI ANALYZER ACTIVE
-        </div>
+
+      <header className="max-w-2xl">
+        <h1 className="font-display text-3xl font-bold tracking-[-0.025em] text-foreground md:text-4xl">
+          Is this extra work?
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">
+          Compare a client ask against your signed agreement. Files stay encrypted and expire after
+          24 hours.
+        </p>
       </header>
 
-      <div role="note" className="sg-note animate-rise-delay mt-6 flex items-start gap-3 border border-[#bfe3d9] bg-[#eef8f4] px-4 py-3 text-sm leading-6 text-[#1d5c50]">
-        <Lock size={17} className="mt-1 shrink-0" />
-        <p><span className="font-bold">Your data is secure and auto-deleted within 24 hours.</span> Locked and encrypted, checked in memory, gone automatically. Never used to train AI.</p>
-      </div>
-
-      <section className="animate-rise-delay mt-9 grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
-        <div className="sg-card border border-[var(--line)] bg-white/55 p-6 md:p-8">
-          <div className="mb-5 flex items-start justify-between">
-            <div className="font-display text-xs font-bold uppercase tracking-[0.16em] text-[var(--coral)]">01 / Baseline</div>
-            <FileText className="text-[var(--teal)]" size={22} />
-          </div>
+      <section className="mt-6 grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
+        <div className="flex flex-col rounded-xl border border-border bg-card p-6 shadow-xs md:p-7">
           <FileUploadCard
             files={uploads}
             onFilesChange={handleFilesChange}
             onFileRemove={handleFileRemove}
-            title="Your agreement"
-            description="Upload or drag & drop the signed SOW your client approved"
-            dropHint="Drag & drop your contract here, or click to browse"
-            sizeHint="PDF or DOCX, up to 10 MB"
-            browseLabel="Browse files"
+            title="Agreement"
+            description="Upload the signed PDF or DOCX your client approved"
+            dropHint="Drop contract here, or click to browse"
+            sizeHint="PDF or DOCX up to 10 MB"
             accept={CONTRACT_ACCEPT}
             multiple={false}
           >
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] leading-5 text-[var(--muted)]">
-              <span className="flex items-center gap-1 font-semibold text-[var(--teal)]"><Timer size={12} /> Gone in 24 hours, automatically</span>
-              <span className="flex items-center gap-1.5">Big PDF? Shrink it free: <CompressLinks /></span>
-            </div>
+            <p className="mt-2.5 text-xs text-muted-foreground">
+              Large PDF? Compress with <CompressLinks />.
+            </p>
           </FileUploadCard>
 
-          <div className="my-5 flex items-center gap-3 text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--muted)]">
-            <span className="h-px flex-1 bg-[var(--line)]" /> or paste text <span className="h-px flex-1 bg-[var(--line)]" />
+          <div className="my-5 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>or paste text</span>
+            <span className="h-px flex-1 bg-border" />
           </div>
+
+          {file && uploads[0]?.status !== "error" && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary px-3.5 py-2.5 text-xs text-foreground">
+              <span className="min-w-0 truncate">
+                Using <span className="font-semibold">{file.name}</span> instead of pasted text.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => uploads[0] && handleFileRemove(uploads[0].id)}
+                className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Remove
+              </Button>
+            </div>
+          )}
+
+          <label htmlFor="agreement-text" className="sr-only">
+            Agreement text
+          </label>
           <textarea
+            id="agreement-text"
             value={contractText}
             onChange={(event) => handleContractText(event.target.value)}
-            aria-label="Agreement text"
-            aria-invalid={submitted && !hasBaseline}
+            disabled={Boolean(file && uploads[0]?.status !== "error")}
+            aria-invalid={showBaselineError}
+            aria-describedby={agreementDescribedBy}
             rows={7}
-            placeholder="Paste what you agreed to do…"
-            className={`w-full resize-y rounded-md border bg-[var(--paper)] p-4 text-sm leading-6 outline-none transition placeholder:text-[#969b9c] focus:border-[var(--teal)] ${contractText.trim() ? "border-[var(--teal)]" : "border-[var(--line)]"}`}
+            placeholder={
+              file && uploads[0]?.status !== "error"
+                ? "Uploaded document will be analyzed. Remove the file above to paste text instead."
+                : "Paste what you agreed to deliver…"
+            }
+            className={cn(
+              "w-full resize-y rounded-lg border bg-background p-3.5 text-sm leading-6 text-foreground placeholder:text-muted-foreground/70 transition-colors duration-150 disabled:cursor-not-allowed disabled:bg-secondary/60 disabled:opacity-70",
+              FOCUS_RING_CLASS,
+              showBaselineError
+                ? "border-destructive"
+                : contractText.trim() && !file
+                  ? "border-foreground"
+                  : "border-input",
+            )}
           />
-          <div className="mt-2 flex items-center justify-between text-xs">
-            <span className={hasBaseline ? "font-semibold text-[var(--teal)]" : "text-[var(--muted)]"}>{hasBaseline ? "Agreement ready" : "Add a PDF or paste what you agreed"}</span>
-            <span className="text-[var(--muted)]">{contractText.length} characters</span>
+
+          <div
+            id="agreement-status"
+            className="mt-2 flex items-center justify-between gap-3 text-xs"
+          >
+            <span
+              className={
+                hasBaseline && uploads[0]?.status !== "error"
+                  ? "font-medium text-[var(--success)]"
+                  : "text-muted-foreground"
+              }
+            >
+              {file && uploads[0]?.status !== "error"
+                ? "Document attached"
+                : contractText.trim()
+                  ? "Text ready"
+                  : "Attach a file or paste agreement text"}
+            </span>
+            <span className="font-mono tabular-nums text-muted-foreground">
+              {contractText.length} chars
+            </span>
           </div>
+
+          {showBaselineError && (
+            <p id="agreement-error" role="alert" className="mt-2 text-xs font-medium text-destructive">
+              Upload a valid agreement file or paste your agreement text.
+            </p>
+          )}
         </div>
 
-        <div className="sg-keep-dark flex flex-col border border-[var(--ink)] bg-[var(--ink)] p-6 text-white md:p-8">
-          <div className="mb-7 flex items-start justify-between">
-            <div>
-              <div className="mb-2 font-display text-xs font-bold uppercase tracking-[0.16em] text-[#f7a094]">02 / Incoming</div>
-              <h2 className="font-display text-2xl font-bold">The new request</h2>
-            </div>
-            <Send className="text-[#f7a094]" />
+        <div className="flex flex-col rounded-xl border border-border bg-card p-6 shadow-xs md:p-7">
+          <div className="mb-4">
+            <h2 className="font-display text-lg font-bold tracking-tight text-foreground">
+              Client request
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Paste the new ask exactly as the client sent it
+            </p>
           </div>
+
+          <label htmlFor="client-request" className="sr-only">
+            Client request
+          </label>
           <textarea
+            id="client-request"
             value={clientRequest}
             onChange={(event) => handleClientRequest(event.target.value)}
-            aria-label="Client request"
-            aria-invalid={submitted && !hasRequest}
-            rows={10}
-            placeholder="Paste the new request here, exactly as the client sent it…"
-            className={`min-h-56 w-full flex-1 resize-y rounded-md border bg-white/10 p-4 text-sm leading-6 text-white outline-none transition placeholder:text-white/40 focus:border-[#f7a094] ${hasRequest ? "border-[#78d2c4]" : "border-white/20"}`}
+            aria-invalid={showRequestError}
+            aria-describedby={requestDescribedBy}
+            rows={9}
+            placeholder="Paste the client's message here…"
+            className={cn(
+              "min-h-48 w-full flex-1 resize-y rounded-lg border bg-background p-3.5 text-sm leading-6 text-foreground placeholder:text-muted-foreground/70 transition-colors duration-150",
+              FOCUS_RING_CLASS,
+              showRequestError
+                ? "border-destructive"
+                : hasRequest
+                  ? "border-foreground"
+                  : "border-input",
+            )}
           />
-          <div className="mt-2 flex items-center justify-between text-xs">
-            <span className={hasRequest ? "font-semibold text-[#78d2c4]" : "text-white/50"}>{hasRequest ? "Request ready" : "Waiting for the new request"}</span>
-            <span className="text-white/50">{clientRequest.length} characters</span>
+
+          <div
+            id="request-status"
+            className="mt-2 flex items-center justify-between gap-3 text-xs"
+          >
+            <span
+              className={hasRequest ? "font-medium text-[var(--success)]" : "text-muted-foreground"}
+            >
+              {hasRequest ? "Request ready" : "Waiting for request"}
+            </span>
+            <span className="font-mono tabular-nums text-muted-foreground">
+              {clientRequest.length} chars
+            </span>
           </div>
+
+          {showRequestError && (
+            <p id="request-error" role="alert" className="mt-2 text-xs font-medium text-destructive">
+              Paste the client&apos;s new request to check.
+            </p>
+          )}
+
           <div className="mt-5">
-            <div className="mb-2 text-[10px] font-bold uppercase tracking-[0.18em] text-white/50">Reply tone</div>
-            <div className="grid grid-cols-3 gap-1 overflow-hidden rounded-lg border border-white/20 bg-white/5 p-1" role="group" aria-label="Reply tone">
-              {tones.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => setTone(option.value)}
-                  aria-pressed={tone === option.value}
-                  title={option.hint}
-                  className={`px-2 py-2 font-display text-xs font-bold transition ${
-                    tone === option.value
-                      ? "bg-[var(--coral)] text-white"
-                      : "text-white/60 hover:text-white"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
+            <div
+              id="tone-group-label"
+              className="mb-2 text-xs font-medium text-foreground"
+            >
+              Reply tone
             </div>
+
+            <div className="relative rounded-lg border border-border bg-secondary p-1">
+              <div
+                className="grid grid-cols-3"
+                role="group"
+                aria-labelledby="tone-group-label"
+              >
+                {TONES.map((option) => {
+                  const active = tone === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      onClick={() => setTone(option.value)}
+                      aria-pressed={active}
+                      className={cn(
+                        "min-h-9 cursor-pointer rounded-md px-2.5 py-1.5 font-display text-xs font-semibold text-muted-foreground transition-colors duration-150 hover:text-foreground",
+                        FOCUS_RING_CLASS,
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-1 grid grid-cols-3 rounded-md bg-primary text-primary-foreground shadow-xs transition-[clip-path] duration-200 ease-[var(--ease-in-out)]"
+                style={{ clipPath: toneClipInset }}
+              >
+                {TONES.map((option) => (
+                  <span
+                    key={option.value}
+                    className="flex min-h-9 items-center justify-center px-2.5 py-1.5 font-display text-xs font-semibold"
+                  >
+                    {option.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">{selectedTone.hint}</p>
           </div>
-          <button
+
+          <Button
             type="button"
             onClick={handleAnalyze}
-            disabled={!canAnalyze}
-            className="mt-4 flex items-center justify-center gap-2 rounded-lg bg-[var(--coral)] px-5 py-4 font-display text-sm font-bold text-white transition hover:bg-[#a94439] disabled:cursor-not-allowed disabled:opacity-45"
+            disabled={loading}
+            size="lg"
+            className="mt-5 w-full font-display font-semibold"
           >
             {loading ? (
               <>
-                <LoaderCircle className="animate-spin" size={18} /> {stages[stageIndex]}
+                <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>{STAGES[stageIndex]}</span>
               </>
             ) : (
-              <>
-                Check my request <span aria-hidden="true">→</span>
-              </>
+              <span>Check request</span>
             )}
-          </button>
-          <button type="button" onClick={loadExample} className="mt-4 self-center text-xs text-white/50 underline decoration-white/20 underline-offset-4 hover:text-white">
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={loadExample}
+            className="mt-2 self-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
             Try an example
-          </button>
+          </Button>
         </div>
       </section>
 
       {error && (
-        <div role="alert" aria-live="assertive" className="sg-error mt-5 border border-[#e2a29a] bg-[#fff3f0] px-4 py-3 text-sm leading-6 text-[#a64035]">
-          {error}
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="animate-reveal mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--destructive-border)] bg-[var(--destructive-soft)] px-4 py-3 text-sm leading-6 text-destructive"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-1 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="font-medium">{error}</div>
+          </div>
+          {canRetry && !loading && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleAnalyze}
+              className="shrink-0 gap-1.5 border-[var(--destructive-border)] bg-card text-destructive hover:bg-card"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry
+            </Button>
+          )}
         </div>
       )}
 
       {loading && !result && (
-        <section aria-hidden="true" className="sg-card mt-8 border border-[var(--line)] bg-white/70 p-6 md:p-8">
-          <div className="flex flex-col gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-center md:justify-between">
+        <section
+          aria-hidden="true"
+          className="mt-8 rounded-xl border border-border bg-card p-6 shadow-xs md:p-8"
+        >
+          <div className="flex flex-col gap-5 border-b border-border pb-6 md:flex-row md:items-center md:justify-between">
             <div className="flex items-center gap-4">
-              <div className="sg-shimmer h-10 w-10 rounded-full" />
-              <div>
-                <div className="sg-shimmer h-3 w-24" />
-                <div className="sg-shimmer mt-2 h-7 w-44" />
-              </div>
+              <div className="h-9 w-9 animate-pulse rounded-full bg-secondary" />
+              <div className="h-7 w-44 animate-pulse rounded-md bg-secondary" />
             </div>
             <div className="flex items-center gap-8">
-              <div className="sg-shimmer h-12 w-24" />
-              <div className="sg-shimmer h-12 w-20" />
+              <div className="h-11 w-24 animate-pulse rounded-md bg-secondary" />
+              <div className="h-11 w-20 animate-pulse rounded-md bg-secondary" />
             </div>
           </div>
-          <div className="mt-7 grid gap-5 md:grid-cols-2">
-            <div className="sg-shimmer h-28" />
-            <div className="sg-shimmer h-28" />
+          <div className="mt-6 grid gap-5 md:grid-cols-2">
+            <div className="h-28 animate-pulse rounded-md bg-secondary" />
+            <div className="h-28 animate-pulse rounded-md bg-secondary" />
           </div>
-          <div className="sg-shimmer mt-7 h-40" />
-          <p className="mt-4 text-xs font-semibold text-[var(--muted)]">{stages[stageIndex]}</p>
+          <div className="mt-6 h-40 animate-pulse rounded-md bg-secondary" />
+          <p className="mt-4 text-xs font-medium text-muted-foreground">{STAGES[stageIndex]}</p>
         </section>
       )}
 
       {result && resultSummary && (
-        <section ref={resultRef} className="sg-card animate-pop mt-8 scroll-mt-6 border border-[var(--line)] bg-white/70 p-6 md:p-8">
-          <div className="flex flex-col gap-5 border-b border-[var(--line)] pb-6 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-center gap-4">
-              {result.isScopeCreep ? <ShieldAlert className="text-[var(--coral)]" size={38} /> : <ShieldCheck className="text-[var(--teal)]" size={38} />}
-              <div>
-                <div className="mb-1 font-display text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)]">Your answer</div>
-                <h2 className="font-display text-3xl font-bold">{resultSummary.scopeStatus}</h2>
-              </div>
+        <section
+          ref={resultRef}
+          tabIndex={-1}
+          aria-labelledby="result-heading"
+          className={cn(
+            "animate-reveal mt-8 scroll-mt-6 rounded-xl border border-border bg-card p-6 shadow-xs md:p-8",
+            FOCUS_RING_CLASS,
+          )}
+        >
+          <div className="flex flex-col gap-5 border-b border-border pb-6 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-center gap-3.5">
+              {result.isScopeCreep ? (
+                <ShieldAlert className="h-8 w-8 shrink-0 text-destructive" aria-hidden="true" />
+              ) : (
+                <ShieldCheck
+                  className="h-8 w-8 shrink-0 text-[var(--success)]"
+                  aria-hidden="true"
+                />
+              )}
+              <h2
+                id="result-heading"
+                className={cn(
+                  "font-display text-2xl font-bold tracking-tight sm:text-3xl",
+                  result.isScopeCreep ? "text-destructive" : "text-[var(--success)]",
+                )}
+              >
+                {resultSummary.scopeStatus}
+              </h2>
             </div>
+
             <div className="flex flex-wrap items-center gap-6 sm:gap-8">
               <div>
-                <div className="flex items-center gap-2"><div className={`h-3 w-3 rounded-full ${result.riskLevel === "HIGH" ? "bg-[var(--coral)]" : result.riskLevel === "MEDIUM" ? "bg-[#d58b31]" : "bg-[var(--teal)]"}`} /><div className="font-display text-3xl font-bold text-[var(--coral)]">{resultSummary.riskLabel}</div></div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--muted)]">Risk</div>
-                <div className="mt-2 h-1 w-24 overflow-hidden rounded-full bg-[var(--line)]"><div className="h-full rounded-full bg-[var(--coral)] transition-all" style={{ width: resultSummary.riskWidth }} /></div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold",
+                      resultSummary.riskStyle.badgeClass,
+                    )}
+                  >
+                    <span
+                      className={cn("h-2 w-2 rounded-full", resultSummary.riskStyle.dotClass)}
+                      aria-hidden="true"
+                    />
+                    <span>{resultSummary.riskStyle.label} risk</span>
+                  </span>
+                </div>
+                <Progress
+                  value={resultSummary.riskStyle.progress}
+                  tone={resultSummary.riskStyle.tone}
+                  aria-label={`Risk level ${resultSummary.riskStyle.label}`}
+                  className="mt-2 h-1.5 w-28"
+                />
               </div>
+
               <div>
-                <div className="font-display text-3xl font-bold text-[var(--teal)]">{result.estimatedExtraHours}h</div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--muted)]">Extra hours</div>
+                <div className="font-mono text-2xl font-semibold tabular-nums text-foreground sm:text-3xl">
+                  {result.estimatedExtraHours}h
+                </div>
+                <div className="mt-0.5 text-xs text-muted-foreground">Estimated extra</div>
               </div>
             </div>
           </div>
 
-          <div className="mt-7 grid gap-5 md:grid-cols-2">
+          <div className="mt-6 grid gap-5 md:grid-cols-2">
             <div>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]">Why</h3>
-              <p className="border-l-2 border-[var(--coral)] bg-[var(--paper)] p-4 text-sm leading-6">{result.violatedClause}</p>
+              <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
+                Matching clause
+              </h3>
+              <p
+                className={cn(
+                  "rounded-lg border border-border border-l-2 bg-background p-4 text-sm leading-6 text-foreground",
+                  result.isScopeCreep ? "border-l-destructive" : "border-l-[var(--success)]",
+                )}
+              >
+                {result.violatedClause}
+              </p>
             </div>
             <div>
-              <h3 className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]">What it means</h3>
-              <p className="border-l-2 border-[var(--teal)] bg-[var(--paper)] p-4 text-sm leading-6">{result.analysis}</p>
+              <h3 className="mb-2 text-xs font-semibold text-muted-foreground">Assessment</h3>
+              <p className="rounded-lg border border-border border-l-2 border-l-[var(--brand)] bg-background p-4 text-sm leading-6 text-foreground">
+                {result.analysis}
+              </p>
             </div>
           </div>
 
-          <div className="mt-7">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]">What to reply</h3>
-              <div className="flex items-center gap-3">
-                <button type="button" onClick={downloadPdf} disabled={pdfBusy} className="flex items-center gap-1 text-xs font-bold text-[var(--teal)] hover:text-[var(--coral)] disabled:opacity-50">
-                  <FileDown size={14} /> {pdfBusy ? "Building PDF…" : "Download PDF"}
-                </button>
-                <button type="button" onClick={copyResponse} className="flex items-center gap-1 text-xs font-bold text-[var(--teal)] hover:text-[var(--coral)]">
-                  {copied ? <Check size={14} /> : <Clipboard size={14} />} {copied ? "Copied!" : "Copy reply"}
-                </button>
+          <div className="mt-6">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-xs font-semibold text-muted-foreground">
+                Draft reply ({selectedTone.label.toLowerCase()})
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={downloadPdf}
+                  disabled={pdfBusy}
+                  className="min-h-9 gap-1.5 text-xs font-semibold"
+                >
+                  <FileDown className="h-4 w-4" aria-hidden="true" />
+                  <span>{pdfBusy ? "Building PDF…" : "Download PDF"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={copyResponse}
+                  className="min-h-9 gap-1.5 text-xs font-semibold"
+                >
+                  {copied ? (
+                    <Check className="h-4 w-4 text-[var(--success)]" aria-hidden="true" />
+                  ) : (
+                    <Clipboard className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span>{copied ? "Copied" : "Copy reply"}</span>
+                </Button>
               </div>
             </div>
-            <p className="whitespace-pre-wrap border border-[var(--line)] bg-[var(--paper)] p-5 text-sm leading-7">{result.suggestedEmailResponse}</p>
+            <p className="whitespace-pre-wrap rounded-lg border border-border bg-background p-5 text-sm leading-7 text-foreground">
+              {result.suggestedEmailResponse}
+            </p>
           </div>
-          <p className="mt-5 flex items-center gap-2 text-xs leading-5 text-[var(--muted)]"><Lock size={13} className="shrink-0" /> Locked, encrypted, gone in 24 hours. Never used to train AI.</p>
         </section>
-      )}
-
-      {showCue && result && (
-        <button
-          type="button"
-          onClick={scrollToResult}
-          className="animate-cue fixed bottom-6 left-1/2 z-50 flex items-center gap-2 rounded-full bg-[var(--ink)] px-5 py-3 font-display text-sm font-bold text-[var(--paper)] shadow-xl transition hover:brightness-110"
-        >
-          <ArrowDown size={16} /> Your answer is ready — see it
-        </button>
       )}
     </>
   );

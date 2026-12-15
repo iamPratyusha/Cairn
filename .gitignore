@@ -219,5 +219,9 @@ __marimo__/
 # Node / Next.js
 node_modules/
 .next/
+.next-prod/
 out/
 .env.local
+resp*.json
+*.tsbuildinfo
+.next*/

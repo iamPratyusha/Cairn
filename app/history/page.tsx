@@ -1,39 +1,22 @@
-import Link from "next/link";
-import { Lock } from "lucide-react";
+import { AppHeader } from "@/components/app-header";
 import HistoryList from "./history-list";
-import ThemeToggle from "../components/ThemeToggle";
 
 export default function HistoryPage() {
   return (
-    <main className="min-h-screen px-5 py-7 md:px-10 md:py-10">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-7 flex items-center justify-between border-b border-[var(--line)] pb-6">
-          <div className="flex items-center gap-4">
-            <Link href="/" className="font-nova text-base font-bold tracking-tight text-[var(--muted)] transition hover:text-[var(--ink)]">← nova<span className="text-[var(--coral)]">.ai</span></Link>
-            <Link href="/dashboard" className="font-display text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)] transition hover:text-[var(--ink)]">Analyzer</Link>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="font-display text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)]">Workspace / History</span>
-            <ThemeToggle />
-          </div>
-        </div>
-        <header className="animate-rise max-w-2xl">
-          <div className="mb-4 flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.18em] text-[var(--coral)]">
-            <span className="h-2 w-2 rounded-full bg-[var(--coral)]" /> Past checks / 02
-          </div>
-          <h1 className="font-display text-5xl font-bold leading-[0.96] tracking-tight md:text-6xl">
-            Your <span className="text-[var(--teal)]">history.</span>
+    <div className="min-h-dvh bg-background text-foreground">
+      <AppHeader />
+      <main className="mx-auto max-w-6xl px-4 py-8 pb-safe-area-8 sm:px-6 sm:py-10 lg:px-8">
+        <header className="max-w-2xl">
+          <h1 className="font-display text-3xl font-bold tracking-[-0.025em] text-foreground md:text-4xl">
+            Check history
           </h1>
-          <p className="mt-4 max-w-lg text-base leading-7 text-[var(--muted)]">
-            Only your checks, kept privately in this browser. Nothing here ever leaves your device.
+          <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">
+            Past checks saved locally in this browser. Nothing is stored on a server.
           </p>
         </header>
-        <div role="note" className="sg-note mt-6 flex items-start gap-3 border border-[#bfe3d9] bg-[#eef8f4] px-4 py-3 text-sm leading-6 text-[#1d5c50]">
-          <Lock size={17} className="mt-1 shrink-0" />
-          <p><span className="font-bold">Fully local history — nothing is stored on any server.</span> Your past checks live only in this browser and never leave your device.</p>
-        </div>
+
         <HistoryList />
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 // Full per-user history kept in the browser (localStorage) — free, private,
-// and complete. Nothing here touches DynamoDB, so the admin incurs no
+// and complete. Nothing here touches a server database, so there is no
 // storage charges for history. Local by nature: a user only ever sees
 // checks made in their own browser.
 

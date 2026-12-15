@@ -1,22 +1,13 @@
-import Link from "next/link";
+import { AppHeader } from "@/components/app-header";
 import Analyzer from "./analyzer";
-import ThemeToggle from "../components/ThemeToggle";
-import HistoryLink from "../history/history-link";
 
 export default function DashboardPage() {
   return (
-    <main className="min-h-screen px-5 py-7 md:px-10 md:py-10">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-7 flex items-center justify-between border-b border-[var(--line)] pb-6">
-          <Link href="/" className="font-nova text-base font-bold tracking-tight text-[var(--muted)] transition hover:text-[var(--ink)]">← nova<span className="text-[var(--coral)]">.ai</span></Link>
-          <div className="flex items-center gap-3">
-            <HistoryLink />
-            <span className="font-display text-xs font-bold uppercase tracking-[0.16em] text-[var(--muted)]">Workspace / Analyzer</span>
-            <ThemeToggle />
-          </div>
-        </div>
+    <div className="min-h-dvh bg-background text-foreground">
+      <AppHeader />
+      <main className="mx-auto max-w-6xl px-4 py-8 pb-safe-area-8 sm:px-6 sm:py-10 lg:px-8">
         <Analyzer />
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

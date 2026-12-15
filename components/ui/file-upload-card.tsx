@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { motion, AnimatePresence, type HTMLMotionProps } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion, type HTMLMotionProps } from "framer-motion";
 import {
   AlertCircle,
   CheckCircle2,
@@ -15,18 +15,13 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 
-// One contract file, tracked against the analysis lifecycle in the app:
-// "pending" = selected and ready, "uploading" = analysis request in flight,
-// "completed" = result received, "error" = analysis failed.
 export interface UploadedFile {
   id: string;
   file: File;
-  progress: number; // 0-100
+  progress: number;
   status: "pending" | "uploading" | "completed" | "error";
 }
 
-// Omit<HTMLMotionProps> avoids framer-motion's onDrag gesture types clashing
-// with the standard React drag handlers used for the dropzone.
 interface FileUploadCardProps extends Omit<HTMLMotionProps<"div">, "ref" | "children"> {
   children?: React.ReactNode;
   files?: UploadedFile[];
@@ -37,20 +32,16 @@ interface FileUploadCardProps extends Omit<HTMLMotionProps<"div">, "ref" | "chil
   description?: string;
   dropHint?: string;
   sizeHint?: string;
-  browseLabel?: string;
   accept?: string;
   multiple?: boolean;
 }
 
-const cardVariants = {
-  hidden: { opacity: 0, y: 16 },
-  visible: { opacity: 1, y: 0 },
+const fileItemVariants = {
+  hidden: { opacity: 0, scale: 0.97 },
+  visible: { opacity: 1, scale: 1 },
 };
 
-const fileItemVariants = {
-  hidden: { opacity: 0, x: -16 },
-  visible: { opacity: 1, x: 0 },
-};
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
 
 function formatFileSize(bytes: number) {
   if (bytes === 0) return "0 B";
@@ -67,9 +58,9 @@ function fileBadge(file: File) {
     name.endsWith(".docx") ||
     file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   ) {
-    return "DOC";
+    return "DOCX";
   }
-  return file.type.split("/")[1]?.toUpperCase().substring(0, 3) || "FILE";
+  return file.type.split("/")[1]?.toUpperCase().substring(0, 4) || "FILE";
 }
 
 export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardProps>(
@@ -80,11 +71,10 @@ export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardPro
       onFilesChange,
       onFileRemove,
       onClose,
-      title = "Upload files",
-      description = "Select and upload the files of your choice",
-      dropHint = "Choose a file or drag & drop it here.",
-      sizeHint = "Up to 10 MB.",
-      browseLabel = "Browse files",
+      title = "Agreement",
+      description = "Upload the approved PDF or DOCX contract",
+      dropHint = "Drop contract here, or click to choose",
+      sizeHint = "PDF or DOCX up to 10 MB",
       accept,
       multiple = true,
       children,
@@ -94,8 +84,9 @@ export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardPro
   ) => {
     const [isDragging, setIsDragging] = React.useState(false);
     const fileInputRef = React.useRef<HTMLInputElement>(null);
+    const shouldReduceMotion = useReducedMotion();
 
-    const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const handleDrop = (e: React.DragEvent<HTMLButtonElement>) => {
       e.preventDefault();
       e.stopPropagation();
       setIsDragging(false);
@@ -105,7 +96,6 @@ export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardPro
 
     const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFiles = Array.from(e.target.files || []);
-      // Allow re-selecting the same file after a failed attempt.
       e.target.value = "";
       if (selectedFiles.length > 0) onFilesChange(selectedFiles);
     };
@@ -116,47 +106,57 @@ export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardPro
       switch (status) {
         case "uploading":
           return (
-            <span className="flex items-center gap-1 font-semibold text-[var(--coral)]">
-              <LoaderCircle className="h-3 w-3 animate-spin" /> Checking…
+            <span className="inline-flex items-center gap-1 font-medium text-[var(--brand)]">
+              <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
+              Checking
             </span>
           );
         case "completed":
-          return <span className="font-semibold text-[var(--teal)]">Completed</span>;
+          return <span className="font-medium text-[var(--success)]">Checked</span>;
         case "error":
-          return <span className="font-semibold text-[var(--coral)]">Failed — try again</span>;
+          return <span className="font-semibold text-destructive">Failed — try again</span>;
         default:
-          return <span className="font-semibold text-[var(--muted)]">Ready to check</span>;
+          return <span className="text-muted-foreground">Ready</span>;
       }
     };
 
     return (
-      <motion.div
-        ref={ref}
-        variants={cardVariants}
-        initial="hidden"
-        animate="visible"
-        transition={{ duration: 0.3 }}
-        className={cn("w-full", className)}
-        {...props}
-      >
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--line)] bg-[var(--paper)]">
-              <UploadCloud className="h-5 w-5 text-[var(--coral)]" />
-            </div>
-            <div>
-              <h3 className="font-display text-lg font-bold">{title}</h3>
-              <p className="mt-0.5 text-xs leading-5 text-[var(--muted)]">{description}</p>
-            </div>
+      <motion.div ref={ref} className={cn("w-full", className)} {...props}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold tracking-tight text-foreground">
+              {title}
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
           </div>
           {onClose && (
-            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full" onClick={onClose}>
-              <X className="h-4 w-4" />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-10 w-10 shrink-0 rounded-lg"
+              onClick={onClose}
+              aria-label="Close upload panel"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           )}
         </div>
 
-        <div
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={accept}
+          multiple={multiple}
+          tabIndex={-1}
+          aria-hidden="true"
+          className="sr-only"
+          onChange={handleFileSelect}
+        />
+
+        <button
+          type="button"
+          onClick={triggerFileSelect}
           onDragEnter={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -172,87 +172,86 @@ export const FileUploadCard = React.forwardRef<HTMLDivElement, FileUploadCardPro
             e.stopPropagation();
           }}
           onDrop={handleDrop}
-          onClick={triggerFileSelect}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              triggerFileSelect();
-            }
-          }}
-          role="button"
-          tabIndex={0}
-          aria-label={dropHint}
+          aria-label={`${dropHint}. ${sizeHint}`}
           className={cn(
-            "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-7 text-center transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+            "mt-4 flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-5 py-6 text-center transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
             isDragging
-              ? "border-[var(--teal)] bg-[rgba(13,118,110,0.08)]"
-              : "border-[var(--line)] bg-[var(--paper)] hover:border-[var(--coral)]",
+              ? "border-primary bg-secondary"
+              : "border-[var(--border-strong)] bg-secondary/50 hover:border-foreground hover:bg-secondary",
           )}
         >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={accept}
-            multiple={multiple}
-            className="hidden"
-            onChange={handleFileSelect}
-          />
-          <UploadCloud className="mb-3 h-9 w-9 text-[var(--coral)]" />
-          <p className="text-sm font-bold">{dropHint}</p>
-          <p className="mt-1 text-xs text-[var(--muted)]">{sizeHint}</p>
-          <Button variant="outline" size="sm" tabIndex={-1} className="pointer-events-none mt-4">
-            {browseLabel}
-          </Button>
-        </div>
+          <UploadCloud className="mb-2.5 h-6 w-6 text-foreground" aria-hidden="true" />
+          <span className="block text-sm font-medium text-foreground">{dropHint}</span>
+          <span className="mt-1 block text-xs text-muted-foreground">{sizeHint}</span>
+        </button>
 
         {children}
 
         {files.length > 0 && (
-          <div className="mt-5 border-t border-[var(--line)] pt-4">
-            <ul className="space-y-3">
+          <div className="mt-4">
+            <ul className="space-y-2.5">
               <AnimatePresence initial={false}>
                 {files.map((uploaded) => (
                   <motion.li
                     key={uploaded.id}
-                    variants={fileItemVariants}
-                    initial="hidden"
-                    animate="visible"
-                    exit={{ opacity: 0, x: 16 }}
-                    layout
-                    className="flex items-center gap-3"
+                    variants={shouldReduceMotion ? undefined : fileItemVariants}
+                    initial={shouldReduceMotion ? { opacity: 0 } : "hidden"}
+                    animate={shouldReduceMotion ? { opacity: 1 } : "visible"}
+                    exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.97 }}
+                    transition={{ duration: 0.18, ease: EASE_OUT }}
+                    className={cn(
+                      "flex items-center gap-3 rounded-lg border p-2.5",
+                      uploaded.status === "error"
+                        ? "border-[var(--destructive-border)] bg-[var(--destructive-soft)]"
+                        : "border-border bg-secondary/60",
+                    )}
                   >
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[var(--line)] bg-[var(--paper)] text-xs font-bold text-[var(--muted)]">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-card font-mono text-[11px] font-medium text-foreground">
                       {fileBadge(uploaded.file)}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{uploaded.file.name}</p>
-                      <div className="mt-0.5 flex items-center gap-2 text-xs text-[var(--muted)]">
-                        <span>{formatFileSize(uploaded.file.size)}</span>
-                        <span aria-hidden="true">•</span>
+                      <p className="truncate text-sm font-medium text-foreground">
+                        {uploaded.file.name}
+                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-xs">
+                        <span className="font-mono tabular-nums text-muted-foreground">
+                          {formatFileSize(uploaded.file.size)}
+                        </span>
                         {statusPill(uploaded.status)}
                       </div>
                       {uploaded.status === "uploading" && (
-                        <Progress value={uploaded.progress} className="mt-2 h-1.5" />
+                        <Progress
+                          value={uploaded.progress}
+                          indeterminate={uploaded.progress <= 0 || uploaded.progress >= 100}
+                          className="mt-2 h-1.5"
+                        />
                       )}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1">
                       {uploaded.status === "completed" && (
-                        <CheckCircle2 className="h-5 w-5 text-[var(--teal)]" />
+                        <CheckCircle2
+                          className="h-4 w-4 text-[var(--success)]"
+                          aria-hidden="true"
+                        />
                       )}
                       {uploaded.status === "error" && (
-                        <AlertCircle className="h-5 w-5 text-[var(--coral)]" />
+                        <AlertCircle
+                          className="h-4 w-4 text-destructive"
+                          aria-hidden="true"
+                        />
                       )}
                       <Button
+                        type="button"
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8 rounded-full"
+                        className="h-9 w-9 rounded-lg text-muted-foreground hover:text-foreground"
                         onClick={() => onFileRemove(uploaded.id)}
-                        aria-label={uploaded.status === "completed" ? "Remove file" : "Cancel file"}
+                        aria-label={`Remove ${uploaded.file.name}`}
                       >
                         {uploaded.status === "completed" || uploaded.status === "error" ? (
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
                         ) : (
-                          <X className="h-4 w-4" />
+                          <X className="h-4 w-4" aria-hidden="true" />
                         )}
                       </Button>
                     </div>
